@@ -8,7 +8,7 @@ const PathPlanner = @import("PathPlanner.zig");
 const Renderer = @import("Renderer.zig");
 const TextureRenderer = @import("TextureRenderer.zig");
 const gl_utils = @import("gl_utils.zig");
-const monitored_attributes = @import("monitored_attributes.zig");
+const monitored_attrs = @import("monitored_attributes.zig");
 const HeuristicRenderer = @import("HeuristicRenderer.zig");
 const Gl = gl_utils.Gl;
 const image_tile_data = @import("image_tile_data.zig");
@@ -53,7 +53,7 @@ turning_cost: f32 = 0.0,
 path_start_time: u32 = 0,
 movement_speed: f32 = 1.34112,
 textures: []i32,
-monitored_attributes: monitored_attributes.MonitoredAttributeTracker,
+monitored_attributes: monitored_attrs.MonitoredAttributeTracker,
 point_pair_to_parent: map_data.PointPairToWayMap,
 debug_way_finding: bool = false,
 debug_point_neighbors: bool = false,
@@ -144,7 +144,7 @@ pub fn init(alloc: Allocator, aspect_val: f32, map_data_buf: []u8, metadata: *co
         .monitored_attributes = undefined,
     };
 
-    ret.monitored_attributes = monitored_attributes.MonitoredAttributeTracker.init(alloc, metadata, &ret.ways, &ret.point_pair_to_parent, &ret.adjacency_map);
+    ret.monitored_attributes = monitored_attrs.MonitoredAttributeTracker.init(alloc, metadata, &ret.ways, &ret.point_pair_to_parent, &ret.adjacency_map);
 
     return ret;
 }
