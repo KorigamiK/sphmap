@@ -32,7 +32,7 @@ jobs:
     - name: Install dependencies (macOS)
       if: runner.os == 'macOS'
       run: |
-        brew install glfw sqlite expat pkg-config
+        brew install glfw sqlite expat pkg-config || true
 
     - name: Build and Check
       run: zig build

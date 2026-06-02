@@ -100,8 +100,8 @@ const Builder = struct {
         cimgui_lib.addIncludePath(self.b.path("cimgui/imgui"));
         cimgui_lib.root_module.addCMacro("IMGUI_IMPL_API", "extern \"C\"");
         cimgui_lib.linkLibCpp();
-        // Do not link glfw3 at the library level, let the executable link it
-        // cimgui_lib.linkSystemLibrary("glfw3");
+
+        cimgui_lib.linkSystemLibrary("glfw3");
 
         const glad_lib = self.b.addStaticLibrary(.{
             .name = "glad",
