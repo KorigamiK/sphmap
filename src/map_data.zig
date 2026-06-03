@@ -67,12 +67,12 @@ pub const WayLookup = struct {
     ways: []const Way,
 
     pub const Builder = struct {
-        ways: std.ArrayList(Way),
+        ways: std.array_list.Managed(Way),
         index_buffer: []const u32,
 
         pub fn init(alloc: Allocator, index_buffer: []const u32) Builder {
             return .{
-                .ways = std.ArrayList(Way).init(alloc),
+                .ways = std.array_list.Managed(Way).init(alloc),
                 .index_buffer = index_buffer,
             };
         }
@@ -156,7 +156,7 @@ pub const NodeAdjacencyMap = struct {
         arena: *std.heap.ArenaAllocator,
         to_osm_node_neighbors: []std.AutoArrayHashMapUnmanaged(NodeId, void),
         transit_to_transit_connections: []std.ArrayListUnmanaged(TTConn),
-        osm_to_transit_neighbors: std.AutoHashMap(NodeId, std.ArrayList(NodeId)),
+        osm_to_transit_neighbors: std.AutoHashMap(NodeId, std.array_list.Managed(NodeId)),
         transit_start_id: NodeId,
 
         pub fn init(alloc: Allocator, num_points: usize, transit_start_id: NodeId) !Builder {
@@ -169,9 +169,9 @@ pub const NodeAdjacencyMap = struct {
             @memset(to_osm_node_neighbors, std.AutoArrayHashMapUnmanaged(NodeId, void){});
 
             const transit_to_transit_connections = try arena_alloc.alloc(std.ArrayListUnmanaged(TTConn), num_points - transit_start_id.value);
-            @memset(transit_to_transit_connections, std.ArrayListUnmanaged(TTConn){});
+            @memset(transit_to_transit_connections, std.ArrayListUnmanaged(TTConn).empty);
 
-            const osm_to_transit_neighbors = std.AutoHashMap(NodeId, std.ArrayList(NodeId)).init(arena_alloc);
+            const osm_to_transit_neighbors = std.AutoHashMap(NodeId, std.array_list.Managed(NodeId)).init(arena_alloc);
 
             return .{
                 .arena = arena,
@@ -225,7 +225,7 @@ pub const NodeAdjacencyMap = struct {
 
             const res = try self.osm_to_transit_neighbors.getOrPut(.{ .value = osm_node_id });
             if (!res.found_existing) {
-                res.value_ptr.* = std.ArrayList(NodeId).init(self.arena.allocator());
+                res.value_ptr.* = std.array_list.Managed(NodeId).init(self.arena.allocator());
             }
 
             try res.value_ptr.append(.{ .value = transit_node_id });
@@ -235,19 +235,19 @@ pub const NodeAdjacencyMap = struct {
         pub fn build(self: *Builder) !NodeAdjacencyMap {
             const alloc = self.arena.child_allocator;
 
-            var to_osm_storage = std.ArrayList(NodeId).init(alloc);
+            var to_osm_storage = std.array_list.Managed(NodeId).init(alloc);
             defer to_osm_storage.deinit();
 
-            var osm_segment_starts = std.ArrayList(u32).init(alloc);
+            var osm_segment_starts = std.array_list.Managed(u32).init(alloc);
             defer osm_segment_starts.deinit();
 
-            var transit_to_transit_node_storage = std.ArrayList(NodeId).init(alloc);
+            var transit_to_transit_node_storage = std.array_list.Managed(NodeId).init(alloc);
             defer transit_to_transit_node_storage.deinit();
 
-            var transit_to_transit_time_storage = std.ArrayList(u32).init(alloc);
+            var transit_to_transit_time_storage = std.array_list.Managed(u32).init(alloc);
             defer transit_to_transit_time_storage.deinit();
 
-            var transit_segment_starts = std.ArrayList(u32).init(alloc);
+            var transit_segment_starts = std.array_list.Managed(u32).init(alloc);
             defer transit_segment_starts.deinit();
 
             for (self.to_osm_node_neighbors) |neighbors| {
@@ -415,7 +415,7 @@ pub const StringTable = struct {
     data: []const []const u8,
 
     pub fn init(alloc: Allocator, buf: []const u8) !StringTable {
-        var data = std.ArrayList([]const u8).init(alloc);
+        var data = std.array_list.Managed([]const u8).init(alloc);
         defer data.deinit();
 
         var it: usize = 0;

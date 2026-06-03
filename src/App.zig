@@ -344,7 +344,7 @@ pub fn render(self: *App) void {
 
     if (self.path_planner) |*pp| {
         if (self.debug_path_finding) {
-            var seen_gscores = std.ArrayList(NodeId).init(self.alloc);
+            var seen_gscores = std.array_list.Managed(NodeId).init(self.alloc);
             defer seen_gscores.deinit();
 
             for (0..pp.gscores.segment_starts.len - 1) |i| {

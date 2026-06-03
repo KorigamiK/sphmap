@@ -18,7 +18,7 @@ const Args = struct {
         v: []const u8,
         cost: f32,
 
-        fn parse(it: *std.process.ArgIterator) !AttributeCost {
+        fn parse(it: *std.process.Args.Iterator) !AttributeCost {
             const k = it.next() orelse return error.NoKey;
             const v = it.next() orelse return error.NoValue;
             const cost_s = it.next() orelse return error.NoCost;
@@ -41,7 +41,7 @@ const Args = struct {
     movement_speed: f32,
     attribute_costs: []const AttributeCost,
     enable_transit_integration: bool,
-    it: std.process.ArgIterator,
+    it: std.process.Args.Iterator,
 
     const Option = enum {
         @"--map-data-bin",
@@ -57,8 +57,8 @@ const Args = struct {
         @"--help",
     };
 
-    pub fn parse(alloc: Allocator) !Args {
-        var it = try std.process.argsWithAllocator(alloc);
+    pub fn parse(alloc: Allocator, process_args: std.process.Args) !Args {
+        var it = try std.process.Args.Iterator.initAllocator(process_args, alloc);
         errdefer it.deinit();
 
         const process_name = it.next() orelse "pp_benchmark";
@@ -71,7 +71,7 @@ const Args = struct {
         var path_start_time: u32 = 0;
         var movement_speed: f32 = 1.2;
         var enable_transit_integration = false;
-        var attribute_costs = std.ArrayList(AttributeCost).init(alloc);
+        var attribute_costs = std.array_list.Managed(AttributeCost).init(alloc);
         defer attribute_costs.deinit();
         var num_iters: usize = 5;
 
@@ -172,7 +172,7 @@ const Args = struct {
         self.it.deinit();
     }
 
-    fn getArg(it: *std.process.ArgIterator, opt: Option, process_name: []const u8) []const u8 {
+    fn getArg(it: *std.process.Args.Iterator, opt: Option, process_name: []const u8) []const u8 {
         return it.next() orelse {
             std.debug.print("{s} provided with no argument\n", .{@tagName(opt)});
             help(process_name);
@@ -232,26 +232,24 @@ const Args = struct {
         std.process.exit(1);
     }
 };
-fn readFileData(alloc: Allocator, p: []const u8) ![]u8 {
-    const cwd = std.fs.cwd();
-    var f = try cwd.openFile(p, .{});
-    defer f.close();
-    return try f.readToEndAlloc(alloc, 1 << 30);
+fn readFileData(io: std.Io, alloc: Allocator, p: []const u8) ![]u8 {
+    return std.Io.Dir.cwd().readFileAlloc(io, p, alloc, .unlimited);
 }
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    var gpa = std.heap.DebugAllocator(.{}).init;
     defer _ = gpa.deinit();
 
     const alloc = gpa.allocator();
 
-    var args = try Args.parse(alloc);
+    var args = try Args.parse(alloc, init.minimal.args);
     defer args.deinit(alloc);
 
-    const map_data_buf = try readFileData(alloc, args.map_data_bin);
+    const map_data_buf = try readFileData(io, alloc, args.map_data_bin);
     defer alloc.free(map_data_buf);
 
-    const map_metadata = try readFileData(alloc, args.map_data_json);
+    const map_metadata = try readFileData(io, alloc, args.map_data_json);
     defer alloc.free(map_metadata);
 
     const parsed = try std.json.parseFromSlice(Metadata, alloc, map_metadata, .{});
@@ -308,7 +306,7 @@ pub fn main() !void {
 
     const transit_trip_times = map_data.TransitTripTimes.init(&parsed.value);
 
-    const start = try std.time.Instant.now();
+    const start = std.Io.Clock.Timestamp.now(io, .awake);
     for (0..args.num_iters) |_| {
         var pp = try PathPlanner.init(alloc, &point_lookup, &way_lookup, &adjacency_map, &transit_trip_times, &node_costs, meter_metadata, args.start, args.end, args.turning_cost, 1.0, args.path_start_time, args.movement_speed, args.enable_transit_integration);
         defer pp.deinit();
@@ -327,7 +325,8 @@ pub fn main() !void {
         std.debug.print("Took transit: {}\n", .{took_transit});
         std.debug.print("Trip took {d} seconds\n", .{path.time});
     }
-    const end = try std.time.Instant.now();
+    const end = std.Io.Clock.Timestamp.now(io, .awake);
 
-    std.debug.print("average pp time: {d}ms\n", .{end.since(start) / 1000 / 1000 / args.num_iters});
+    const elapsed_ns: u64 = @intCast(start.durationTo(end).raw.nanoseconds);
+    std.debug.print("average pp time: {d}ms\n", .{elapsed_ns / 1000 / 1000 / args.num_iters});
 }

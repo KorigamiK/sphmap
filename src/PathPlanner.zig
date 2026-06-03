@@ -36,7 +36,7 @@ fn LinearAstarLookup(comptime T: type) type {
             var segment_starts = try alloc.alloc(u32, num_nodes + 1);
             errdefer alloc.free(segment_starts);
 
-            var neighbor_ids = try std.ArrayList(NodeId).initCapacity(alloc, adjacency_map.to_osm_storage.len);
+            var neighbor_ids = try std.array_list.Managed(NodeId).initCapacity(alloc, adjacency_map.to_osm_storage.len);
             defer neighbor_ids.deinit();
 
             for (0..num_nodes) |i| {
@@ -89,7 +89,7 @@ const TripList = struct {
     way_lookup: *const map_data.WayLookup,
 
     fn init(alloc: Allocator, trips: []WayId, way_lookup: *const map_data.WayLookup, time_thresh: u32, transit_trip_times: TransitTripTimes, first_stop_id: NodeId, num_stops: usize) !TripList {
-        var trips_al = std.ArrayListUnmanaged(WayId){};
+        var trips_al = std.ArrayListUnmanaged(WayId).empty;
         errdefer trips_al.deinit(alloc);
 
         const stop_trip_count = try alloc.alloc(u32, num_stops);
@@ -272,9 +272,9 @@ pub fn init(
     var came_from = try CameFrom.init(alloc, adjacency_map, enable_transit_integration);
     errdefer came_from.deinit(alloc);
 
-    var q = std.PriorityQueue(NodeWithFscore, void, PathPlanner.order).init(alloc, {});
-    errdefer q.deinit();
-    try q.ensureTotalCapacity(500);
+    var q = std.PriorityQueue(NodeWithFscore, void, PathPlanner.order).empty;
+    errdefer q.deinit(alloc);
+    try q.ensureTotalCapacity(alloc, 500);
 
     var trips = try alloc.alloc(WayId, transit_trip_times.end_transit_way_id.value - transit_trip_times.first_transit_way_id.value);
     defer alloc.free(trips);
@@ -319,7 +319,7 @@ pub fn init(
         .min_cost_multiplier = min_cost_multiplier,
     };
 
-    try ret.q.add(.{
+    try ret.q.push(alloc, .{
         .id = .{
             .me = .{ .value = 0xff },
             .came_from = start,
@@ -334,7 +334,7 @@ pub fn init(
 pub fn deinit(self: *PathPlanner) void {
     self.gscores.deinit(self.alloc);
     self.came_from.deinit(self.alloc);
-    self.q.deinit();
+    self.q.deinit(self.alloc);
     self.transit_state.deinit();
 }
 
@@ -363,7 +363,7 @@ fn order(_: void, a: NodeWithFscore, b: NodeWithFscore) std.math.Order {
 }
 
 fn reconstructPath(self: *PathPlanner, end: AStarNode) ![]const NodeId {
-    var ret = std.ArrayList(NodeId).init(self.alloc);
+    var ret = std.array_list.Managed(NodeId).init(self.alloc);
     defer ret.deinit();
 
     try ret.append(self.end);
@@ -454,7 +454,7 @@ fn updateNeighborWithScore(self: *PathPlanner, tentative_score: f32, current: AS
         .time_elapsed = new_time_elapsed,
     };
 
-    try self.q.add(neighbor_w_fscore);
+    try self.q.push(self.alloc, neighbor_w_fscore);
 }
 
 fn findMyNeighborIndex(self: *const PathPlanner, me: NodeId, neighbor: NodeId) NeighborIndex {
@@ -488,7 +488,7 @@ pub fn step(self: *PathPlanner) !?PlannedPath {
         };
     }
 
-    const current_node_id = self.q.removeOrNull() orelse return error.NoPath;
+    const current_node_id = self.q.pop() orelse return error.NoPath;
     const idx = self.gscores.segment_starts[current_node_id.id.came_from.value] + current_node_id.id.me.value;
     const me_node_id = if (current_node_id.id.came_from.value == self.start.value and current_node_id.id.me.value == 0xff) self.start else self.gscores.neighbor_ids[idx];
 
