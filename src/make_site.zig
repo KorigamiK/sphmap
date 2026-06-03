@@ -17,8 +17,8 @@ const StringTag = struct {
 const WayCache = struct {
     alloc: Allocator,
     found_highway: bool = false,
-    tags: std.ArrayList(StringTag),
-    nodes: std.ArrayList(i64),
+    tags: std.array_list.Managed(StringTag),
+    nodes: std.array_list.Managed(i64),
     last_st_size: usize = 0,
 
     fn deinit(self: *WayCache) void {
@@ -50,7 +50,7 @@ const WayCache = struct {
 };
 
 const MapDataWriter = struct {
-    writer: std.io.AnyWriter,
+    writer: *std.Io.Writer,
     osm_nodes: NodeIdIdxMap,
     gtfs_nodes: NodeIdIdxMap,
     num_pushed_nodes: usize = 0,
@@ -172,10 +172,10 @@ const StringTable = struct {
 const StringTableIndex = usize;
 const Userdata = struct {
     alloc: Allocator,
-    way_tags: std.ArrayList(Metadata.Tags),
+    way_tags: std.array_list.Managed(Metadata.Tags),
     in_way: bool = false,
     node_storage: std.AutoHashMap(i64, NodeData),
-    way_nodes: std.ArrayList([]i64),
+    way_nodes: std.array_list.Managed([]i64),
     way_cache: WayCache,
     string_table: StringTable,
 
@@ -293,18 +293,19 @@ fn endElement(ctx: ?*anyopaque, name: []const u8) anyerror!void {
     }
 }
 
-fn runParser(alloc: Allocator, xml_path: []const u8, callbacks: XmlParser.Callbacks) !void {
-    const f = try std.fs.cwd().openFile(xml_path, .{});
-    defer f.close();
+fn runParser(io: std.Io, alloc: Allocator, xml_path: []const u8, callbacks: XmlParser.Callbacks) !void {
+    const f = try std.Io.Dir.cwd().openFile(io, xml_path, .{});
+    defer f.close(io);
 
-    var buffered_reader = std.io.bufferedReader(f.reader());
+    var reader_buf: [4096]u8 = undefined;
+    var file_reader = f.reader(io, &reader_buf);
 
     var parser = try XmlParser.init(alloc, callbacks);
     defer parser.deinit();
 
     while (true) {
         var buf: [4096]u8 = undefined;
-        const read_data_len = try buffered_reader.read(&buf);
+        const read_data_len = try file_reader.interface.readSliceShort(&buf);
         if (read_data_len == 0) {
             try parser.finish();
             break;
@@ -321,7 +322,7 @@ const Args = struct {
     output: []const u8,
     image_tile_data: []const u8,
     gtfs_data: []const u8,
-    it: std.process.ArgIterator,
+    it: std.process.Args.Iterator,
 
     const Option = enum {
         @"--osm-data",
@@ -335,8 +336,8 @@ const Args = struct {
         self.it.deinit();
     }
 
-    fn parse(alloc: Allocator) !Args {
-        var it = try std.process.ArgIterator.initWithAllocator(alloc);
+    fn parse(alloc: Allocator, process_args: std.process.Args) !Args {
+        var it = try std.process.Args.Iterator.initAllocator(process_args, alloc);
         _ = it.next();
 
         var osm_data_opt: ?[]const u8 = null;
@@ -374,43 +375,50 @@ const Args = struct {
     }
 };
 
-fn linkFile(alloc: Allocator, in: []const u8, out_dir: []const u8) !void {
-    const name = std.fs.path.basename(in);
-    const link_path = try std.fs.path.relative(alloc, out_dir, in);
-    defer alloc.free(link_path);
-
-    const out = try std.fs.cwd().openDir(out_dir, .{});
-    out.deleteFile(name) catch {};
-    try out.symLink(link_path, name, std.fs.Dir.SymLinkFlags{});
+fn relativePath(io: std.Io, alloc: Allocator, from: []const u8, to: []const u8) ![]u8 {
+    const cwd_path = try std.process.currentPathAlloc(io, alloc);
+    defer alloc.free(cwd_path);
+    return std.fs.path.relative(alloc, cwd_path, null, from, to);
 }
 
-fn linkWww(alloc: Allocator, in: []const u8, out_dir: []const u8) !void {
-    const in_dir = try std.fs.cwd().openDir(in, .{
+fn linkFile(io: std.Io, alloc: Allocator, in: []const u8, out_dir: []const u8) !void {
+    const name = std.fs.path.basename(in);
+    const link_path = try relativePath(io, alloc, out_dir, in);
+    defer alloc.free(link_path);
+
+    const out = try std.Io.Dir.cwd().openDir(io, out_dir, .{});
+    out.deleteFile(io, name) catch {};
+    try out.symLink(io, link_path, name, .{});
+}
+
+fn linkWww(io: std.Io, alloc: Allocator, in: []const u8, out_dir: []const u8) !void {
+    const in_dir = try std.Io.Dir.cwd().openDir(io, in, .{
         .iterate = true,
     });
 
     var it = in_dir.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(io)) |entry| {
         const p = try std.fs.path.join(alloc, &.{ in, entry.name });
         defer alloc.free(p);
 
-        try linkFile(alloc, p, out_dir);
+        try linkFile(io, alloc, p, out_dir);
     }
 }
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    var gpa = std.heap.DebugAllocator(.{}).init;
     defer _ = gpa.deinit();
 
     const alloc = gpa.allocator();
 
-    var args = try Args.parse(alloc);
+    var args = try Args.parse(alloc, init.minimal.args);
     defer args.deinit();
 
-    try std.fs.cwd().makePath(args.output);
+    try std.Io.Dir.cwd().createDirPath(io, args.output);
 
-    try linkFile(alloc, args.index_wasm, args.output);
-    try linkWww(alloc, args.input_www, args.output);
+    try linkFile(io, alloc, args.index_wasm, args.output);
+    try linkWww(io, alloc, args.input_www, args.output);
 
     const map_data_path = try std.fs.path.join(alloc, &.{ args.output, "map_data.bin" });
     defer alloc.free(map_data_path);
@@ -418,30 +426,30 @@ pub fn main() !void {
     const metadata_path = try std.fs.path.join(alloc, &.{ args.output, "map_data.json" });
     defer alloc.free(metadata_path);
 
-    const out_f = try std.fs.cwd().createFile(map_data_path, .{});
-    defer out_f.close();
+    const out_f = try std.Io.Dir.cwd().createFile(io, map_data_path, .{});
+    defer out_f.close(io);
 
-    var points_out_buf_writer = std.io.bufferedWriter(out_f.writer());
-    defer points_out_buf_writer.flush() catch |e| {
+    var points_out_buf: [64 * 1024]u8 = undefined;
+    var points_out_writer = out_f.writer(io, &points_out_buf);
+    defer points_out_writer.interface.flush() catch |e| {
         std.log.err("Failed to flush: {any}", .{e});
     };
-    var counting_writer = std.io.countingWriter(points_out_buf_writer.writer());
 
     var userdata = Userdata{
         .alloc = alloc,
         .way_cache = .{
             .alloc = alloc,
-            .tags = std.ArrayList(StringTag).init(alloc),
-            .nodes = std.ArrayList(i64).init(alloc),
+            .tags = std.array_list.Managed(StringTag).init(alloc),
+            .nodes = std.array_list.Managed(i64).init(alloc),
         },
-        .way_tags = std.ArrayList(Metadata.Tags).init(alloc),
+        .way_tags = std.array_list.Managed(Metadata.Tags).init(alloc),
         .node_storage = std.AutoHashMap(i64, NodeData).init(alloc),
-        .way_nodes = std.ArrayList([]i64).init(alloc),
+        .way_nodes = std.array_list.Managed([]i64).init(alloc),
         .string_table = StringTable.init(alloc),
     };
     defer userdata.deinit();
 
-    var transit_db = try TransitDb.init(alloc, args.gtfs_data);
+    var transit_db = try TransitDb.init(io, alloc, args.gtfs_data);
     var stops = try transit_db.getStops(alloc);
     defer stops.deinit(alloc);
 
@@ -451,13 +459,13 @@ pub fn main() !void {
         alloc.free(trips);
     }
 
-    var trip_stop_times = std.ArrayList([]u32).init(alloc);
+    var trip_stop_times = std.array_list.Managed([]u32).init(alloc);
     defer trip_stop_times.deinit();
 
     var routes = try transit_db.getRoutes(alloc);
     defer routes.deinit(alloc);
 
-    try runParser(alloc, args.osm_data, .{
+    try runParser(io, alloc, args.osm_data, .{
         .ctx = &userdata,
         .startElement = startElement,
         .endElement = endElement,
@@ -466,7 +474,7 @@ pub fn main() !void {
     var data_writer = MapDataWriter{
         .osm_nodes = NodeIdIdxMap.init(alloc),
         .gtfs_nodes = NodeIdIdxMap.init(alloc),
-        .writer = counting_writer.writer().any(),
+        .writer = &points_out_writer.interface,
     };
     defer data_writer.deinit();
 
@@ -491,7 +499,7 @@ pub fn main() !void {
         try data_writer.pushGtfsNode(stop_id, stop_loc.lon, stop_loc.lat);
     }
 
-    const end_nodes = counting_writer.bytes_written;
+    const end_nodes = points_out_writer.logicalPos();
 
     for (userdata.way_nodes.items) |way_nodes| {
         try data_writer.pushOsmWay(way_nodes);
@@ -566,13 +574,14 @@ pub fn main() !void {
         }
     }
 
-    const end_ways = counting_writer.bytes_written;
+    const end_ways = points_out_writer.logicalPos();
 
     for (userdata.string_table.inner.keys()) |key| {
         try data_writer.pushStringTableString(key);
     }
 
-    const metadata_out_f = try std.fs.cwd().createFile(metadata_path, .{});
+    const metadata_out_f = try std.Io.Dir.cwd().createFile(io, metadata_path, .{});
+    defer metadata_out_f.close(io);
     const metadata = Metadata{
         .min_lat = data_writer.min_lat,
         .max_lat = data_writer.max_lat,
@@ -586,7 +595,10 @@ pub fn main() !void {
         .way_tags = try userdata.way_tags.toOwnedSlice(),
         .transit_trip_times = trip_stop_times.items,
     };
-    try std.json.stringify(metadata, .{}, metadata_out_f.writer());
+    var metadata_buf: [64 * 1024]u8 = undefined;
+    var metadata_writer = metadata_out_f.writer(io, &metadata_buf);
+    try std.json.Stringify.value(metadata, .{}, &metadata_writer.interface);
+    try metadata_writer.interface.flush();
 
     for (metadata.way_tags) |way_tags| {
         alloc.free(way_tags[0]);
@@ -597,15 +609,18 @@ pub fn main() !void {
     const image_tile_data_path = try std.fs.path.join(alloc, &.{ args.output, "image_tile_data.json" });
     defer alloc.free(image_tile_data_path);
     if (args.image_tile_data.len == 0) {
-        var image_tile_f = try std.fs.cwd().createFile(image_tile_data_path, .{
+        const image_tile_f = try std.Io.Dir.cwd().createFile(io, image_tile_data_path, .{
             .truncate = true,
         });
-        defer image_tile_f.close();
+        defer image_tile_f.close(io);
 
-        try image_tile_f.writeAll("[]");
+        try image_tile_f.writeStreamingAll(io, "[]");
     } else {
-        const image_tile_f = try std.fs.cwd().openFile(args.image_tile_data, .{});
-        var json_reader = std.json.reader(alloc, image_tile_f.reader());
+        const image_tile_f = try std.Io.Dir.cwd().openFile(io, args.image_tile_data, .{});
+        defer image_tile_f.close(io);
+        var json_reader_buf: [4096]u8 = undefined;
+        var image_tile_reader = image_tile_f.reader(io, &json_reader_buf);
+        var json_reader = std.json.Reader.init(alloc, &image_tile_reader.interface);
         defer json_reader.deinit();
 
         const image_tile_data = try std.json.parseFromTokenSource(image_tile_data_mod.ImageTileData, alloc, &json_reader, .{});
@@ -622,17 +637,17 @@ pub fn main() !void {
 
             const output_img_dir = std.fs.path.dirname(output_img_path) orelse @panic("no dir");
 
-            try std.fs.cwd().makePath(output_img_dir);
+            try std.Io.Dir.cwd().createDirPath(io, output_img_dir);
 
-            const link_path = try std.fs.path.relative(alloc, output_img_dir, input_img_path);
+            const link_path = try relativePath(io, alloc, output_img_dir, input_img_path);
             defer alloc.free(link_path);
-            std.fs.cwd().deleteFile(output_img_path) catch {};
-            try std.fs.cwd().symLink(link_path, output_img_path, std.fs.Dir.SymLinkFlags{});
+            std.Io.Dir.cwd().deleteFile(io, output_img_path) catch {};
+            try std.Io.Dir.cwd().symLink(io, link_path, output_img_path, .{});
         }
 
-        std.fs.cwd().deleteFile(image_tile_data_path) catch {};
-        const link_path = try std.fs.path.relative(alloc, args.output, args.image_tile_data);
+        std.Io.Dir.cwd().deleteFile(io, image_tile_data_path) catch {};
+        const link_path = try relativePath(io, alloc, args.output, args.image_tile_data);
         defer alloc.free(link_path);
-        try std.fs.cwd().symLink(link_path, image_tile_data_path, std.fs.Dir.SymLinkFlags{});
+        try std.Io.Dir.cwd().symLink(io, link_path, image_tile_data_path, .{});
     }
 }

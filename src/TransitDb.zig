@@ -16,9 +16,9 @@ const Db = @This();
 
 const gen_db_script = @embedFile("TransitDb/create_sqlite_db.sql");
 
-pub fn makeDb(alloc: Allocator, db_path: []const u8) !*c.sqlite3 {
-    var seed: u64 = undefined;
-    try std.posix.getrandom(std.mem.asBytes(&seed));
+pub fn makeDb(io: std.Io, alloc: Allocator, db_path: []const u8) !*c.sqlite3 {
+    const seed_ns = std.Io.Clock.Timestamp.now(io, .awake).raw.nanoseconds;
+    const seed: u64 = @bitCast(@as(i64, @truncate(seed_ns)));
     var rng = std.Random.DefaultPrng.init(seed);
 
     var tmp_path_og: [16]u8 = undefined;
@@ -27,34 +27,40 @@ pub fn makeDb(alloc: Allocator, db_path: []const u8) !*c.sqlite3 {
     var tmp_path_buf: [32]u8 = undefined;
     const tmp_path = std.base64.url_safe.Encoder.encode(&tmp_path_buf, &tmp_path_og);
 
-    const cwd = std.fs.cwd();
-    var dir = try cwd.makeOpenPath(tmp_path, .{});
+    const cwd = std.Io.Dir.cwd();
+    var dir = try cwd.createDirPathOpen(io, tmp_path, .{});
     defer {
-        dir.close();
-        cwd.deleteTree(tmp_path) catch |e| {
+        dir.close(io);
+        cwd.deleteTree(io, tmp_path) catch |e| {
             std.log.err("Failed to delete tmp path: {s} ({s})", .{ tmp_path, @errorName(e) });
         };
     }
 
-    const db_file = try cwd.openFile(db_path, .{});
-    defer db_file.close();
+    const db_file = try cwd.openFile(io, db_path, .{});
+    defer db_file.close(io);
 
-    try std.zip.extract(dir, db_file.seekableStream(), .{});
+    var zip_reader_buf: [4096]u8 = undefined;
+    var db_reader = db_file.reader(io, &zip_reader_buf);
+    try std.zip.extract(dir, &db_reader, .{});
 
-    const sqlite_script = try dir.createFile("create_sqlite_db.sql", .{});
-    try sqlite_script.writeAll(gen_db_script);
+    {
+        const sqlite_script = try dir.createFile(io, "create_sqlite_db.sql", .{});
+        defer sqlite_script.close(io);
+        try sqlite_script.writeStreamingAll(io, gen_db_script);
+    }
 
-    const gen_result = try std.process.Child.run(.{
-        .allocator = alloc,
+    const gen_result = try std.process.run(alloc, io, .{
         .argv = &.{ "sqlite3", "-init", "create_sqlite_db.sql", "sqlite.db", ".quit" },
-        .cwd_dir = dir,
+        .cwd = .{ .dir = dir },
     });
+    defer alloc.free(gen_result.stdout);
+    defer alloc.free(gen_result.stderr);
 
-    if (gen_result.term != .Exited) {
+    if (gen_result.term != .exited) {
         return error.GenDb;
     }
 
-    if (gen_result.term.Exited != 0) {
+    if (gen_result.term.exited != 0) {
         return error.GenDb;
     }
 
@@ -70,8 +76,8 @@ pub fn makeDb(alloc: Allocator, db_path: []const u8) !*c.sqlite3 {
     return db_opt orelse return error.DbInit;
 }
 
-pub fn init(alloc: Allocator, db_path: []const u8) !Db {
-    const db = try makeDb(alloc, db_path);
+pub fn init(io: std.Io, alloc: Allocator, db_path: []const u8) !Db {
+    const db = try makeDb(io, alloc, db_path);
 
     return .{
         .db = db,
@@ -140,10 +146,10 @@ pub fn getStops(self: *Db, alloc: Allocator) !Stops {
     , "get stop points");
     defer finalizeStatement(statement);
 
-    var ret_points = std.ArrayList(Point).init(alloc);
+    var ret_points = std.array_list.Managed(Point).init(alloc);
     defer ret_points.deinit();
 
-    var ret_ids = std.ArrayList(i64).init(alloc);
+    var ret_ids = std.array_list.Managed(i64).init(alloc);
     defer ret_ids.deinit();
 
     while (true) {
@@ -185,13 +191,13 @@ pub fn getTrips(self: *Db, alloc: Allocator) ![]TripInfo {
     , "get stop times");
     defer finalizeStatement(statement);
 
-    var ret = std.ArrayList(TripInfo).init(alloc);
+    var ret = std.array_list.Managed(TripInfo).init(alloc);
     defer ret.deinit();
 
-    var this_trip_stops = std.ArrayList(i64).init(alloc);
+    var this_trip_stops = std.array_list.Managed(i64).init(alloc);
     defer this_trip_stops.deinit();
 
-    var this_trip_stop_times = std.ArrayList(u32).init(alloc);
+    var this_trip_stop_times = std.array_list.Managed(u32).init(alloc);
     defer this_trip_stop_times.deinit();
 
     var trip_id: i64 = -1;
@@ -259,7 +265,7 @@ pub fn getRoutes(self: *Db, alloc: Allocator) !RouteInfo {
     var route_id_to_idx = std.AutoHashMap(i64, usize).init(alloc);
     defer route_id_to_idx.deinit();
 
-    var short_names = std.ArrayList([]const u8).init(alloc);
+    var short_names = std.array_list.Managed([]const u8).init(alloc);
     defer {
         for (short_names.items) |name| {
             alloc.free(name);
@@ -267,7 +273,7 @@ pub fn getRoutes(self: *Db, alloc: Allocator) !RouteInfo {
         short_names.deinit();
     }
 
-    var long_names = std.ArrayList([]const u8).init(alloc);
+    var long_names = std.array_list.Managed([]const u8).init(alloc);
     defer {
         for (long_names.items) |name| {
             alloc.free(name);

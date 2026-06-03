@@ -19,7 +19,7 @@ const c = @cImport({
     @cInclude("stb_image.h");
 });
 
-fn glDebugCallback(source: c.GLenum, typ: c.GLenum, id: c.GLuint, severity: c.GLenum, length: c.GLsizei, message: [*c]const c.GLchar, user_param: ?*const anyopaque) callconv(.C) void {
+fn glDebugCallback(source: c.GLenum, typ: c.GLenum, id: c.GLuint, severity: c.GLenum, length: c.GLsizei, message: [*c]const c.GLchar, user_param: ?*const anyopaque) callconv(.c) void {
     _ = source;
     _ = typ;
     _ = id;
@@ -28,7 +28,7 @@ fn glDebugCallback(source: c.GLenum, typ: c.GLenum, id: c.GLuint, severity: c.GL
     std.debug.print("{s}", .{message[0..@intCast(length)]});
 }
 
-fn errorCallback(err: c_int, desc: [*c]const u8) callconv(.C) void {
+fn errorCallback(err: c_int, desc: [*c]const u8) callconv(.c) void {
     std.debug.print("err: {d} {s}", .{ err, desc });
 }
 
@@ -195,10 +195,10 @@ const TextureQueue = struct {
     };
 
     alloc: Allocator,
-    q: std.fifo.LinearFifo(TextureReq, .Dynamic),
+    q: std.array_list.Managed(TextureReq),
 
     fn init(alloc: Allocator) TextureQueue {
-        const q = std.fifo.LinearFifo(TextureReq, .Dynamic).init(alloc);
+        const q = std.array_list.Managed(TextureReq).init(alloc);
         return .{
             .alloc = alloc,
             .q = q,
@@ -206,7 +206,7 @@ const TextureQueue = struct {
     }
 
     fn deinit(self: *TextureQueue) void {
-        while (self.q.readItem()) |item| {
+        while (self.pop()) |item| {
             item.deinit(self.alloc);
         }
 
@@ -214,20 +214,21 @@ const TextureQueue = struct {
     }
 
     fn push(self: *TextureQueue, req: TextureReq) !void {
-        try self.q.writeItem(req);
+        try self.q.append(req);
     }
 
     fn pop(self: *TextureQueue) ?TextureReq {
-        return self.q.readItem();
+        if (self.q.items.len == 0) return null;
+        return self.q.orderedRemove(0);
     }
 };
 
 var texture_queue: TextureQueue = undefined;
 
-fn doFetchTexture(alloc: Allocator, output_dir: []const u8, id: usize, url: []const u8, app: *App) !void {
-    const d = std.fs.cwd().openDir(output_dir, .{}) catch @panic("cannot open dir");
-    const f = d.openFile(url, .{}) catch @panic("Cannot open file");
-    const data = f.readToEndAlloc(alloc, 1_000_000_000) catch @panic("Failed to read file");
+fn doFetchTexture(io: std.Io, alloc: Allocator, output_dir: []const u8, id: usize, url: []const u8, app: *App) !void {
+    var d = std.Io.Dir.cwd().openDir(io, output_dir, .{}) catch @panic("cannot open dir");
+    defer d.close(io);
+    const data = d.readFileAlloc(io, url, alloc, .unlimited) catch @panic("Failed to read file");
     defer alloc.free(data);
 
     var width: c_int = 0;
@@ -299,11 +300,8 @@ pub export fn pushMonitoredAttribute(id: usize, key: [*]const u8, key_len: usize
     };
 }
 
-fn readFileData(alloc: Allocator, p: []const u8) ![]u8 {
-    const cwd = std.fs.cwd();
-    var f = try cwd.openFile(p, .{});
-    defer f.close();
-    return try f.readToEndAlloc(alloc, 1 << 30);
+fn readFileData(io: std.Io, alloc: Allocator, p: []const u8) ![]u8 {
+    return std.Io.Dir.cwd().readFileAlloc(io, p, alloc, .unlimited);
 }
 
 const GlfwWrapper = struct {
@@ -345,7 +343,7 @@ const GlfwWrapper = struct {
         var scroll: f64 = 0;
     };
 
-    fn glfwScrollCallback(window: ?*c.GLFWwindow, xoffset: f64, yoffset: f64) callconv(.C) void {
+    fn glfwScrollCallback(window: ?*c.GLFWwindow, xoffset: f64, yoffset: f64) callconv(.c) void {
         _ = window;
         _ = xoffset;
         globals.scroll += yoffset;
@@ -365,7 +363,7 @@ const GlfwWrapper = struct {
     };
 
     fn getInput(self: *GlfwWrapper, alloc: Allocator) ![]InputAction {
-        var ret = std.ArrayList(InputAction).init(alloc);
+        var ret = std.array_list.Managed(InputAction).init(alloc);
         defer ret.deinit();
 
         if (globals.scroll > 0.0) {
@@ -456,8 +454,8 @@ const Ui = struct {
     turning_cost: f32 = 0,
 
     const globals = struct {
-        var displayed_tags: std.ArrayList(WayTag) = undefined;
-        var monitored_tags: std.ArrayList(MonitoredWayTag) = undefined;
+        var displayed_tags: std.array_list.Managed(WayTag) = undefined;
+        var monitored_tags: std.array_list.Managed(MonitoredWayTag) = undefined;
         var node_id: u32 = 0;
     };
 
@@ -479,8 +477,8 @@ const Ui = struct {
         io.*.IniFilename = null;
         io.*.LogFilename = null;
 
-        globals.displayed_tags = std.ArrayList(WayTag).init(alloc);
-        globals.monitored_tags = std.ArrayList(MonitoredWayTag).init(alloc);
+        globals.displayed_tags = std.array_list.Managed(WayTag).init(alloc);
+        globals.monitored_tags = std.array_list.Managed(MonitoredWayTag).init(alloc);
 
         return .{
             .io = io,
@@ -778,7 +776,7 @@ const MapData = struct {
     metadata: std.json.Parsed(Metadata),
     image_tiles: std.json.Parsed(image_tile_data.ImageTileData),
 
-    fn init(alloc: Allocator, output_path: []const u8) !MapData {
+    fn init(io: std.Io, alloc: Allocator, output_path: []const u8) !MapData {
         const map_data_path = try std.fs.path.join(alloc, &.{ output_path, "map_data.bin" });
         defer alloc.free(map_data_path);
 
@@ -788,16 +786,16 @@ const MapData = struct {
         const image_tile_path = try std.fs.path.join(alloc, &.{ output_path, "image_tile_data.json" });
         defer alloc.free(image_tile_path);
 
-        const bin = try readFileData(alloc, map_data_path);
+        const bin = try readFileData(io, alloc, map_data_path);
         errdefer alloc.free(bin);
 
-        const metadata_buf = try readFileData(alloc, map_metadata_path);
+        const metadata_buf = try readFileData(io, alloc, map_metadata_path);
         errdefer alloc.free(metadata_buf);
 
         const metadata = try std.json.parseFromSlice(Metadata, alloc, metadata_buf, .{});
         errdefer metadata.deinit();
 
-        const image_tiles_buf = try readFileData(alloc, image_tile_path);
+        const image_tiles_buf = try readFileData(io, alloc, image_tile_path);
         errdefer alloc.free(image_tiles_buf);
 
         const image_tiles = try std.json.parseFromSlice(image_tile_data.ImageTileData, alloc, image_tiles_buf, .{});
@@ -821,16 +819,19 @@ const MapData = struct {
     }
 };
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    var gpa = std.heap.DebugAllocator(.{}).init;
     defer _ = gpa.deinit();
 
     const alloc = gpa.allocator();
 
-    const args = try std.process.argsAlloc(alloc);
-    defer std.process.argsFree(alloc, args);
+    var arg_it = try std.process.Args.Iterator.initAllocator(init.minimal.args, alloc);
+    defer arg_it.deinit();
+    _ = arg_it.next(); // program name
+    const map_path = arg_it.next() orelse return error.MissingMapDataArg;
 
-    var map_data = try MapData.init(alloc, args[1]);
+    var map_data = try MapData.init(io, alloc, map_path);
     defer map_data.deinit(alloc);
 
     var glfw = try GlfwWrapper.init();
@@ -852,7 +853,7 @@ pub fn main() !void {
 
     while (texture_queue.pop()) |item| {
         defer item.deinit(alloc);
-        try doFetchTexture(alloc, args[1], item.id, item.url, app);
+        try doFetchTexture(io, alloc, map_path, item.id, item.url, app);
     }
 
     var width: c_int = 0;

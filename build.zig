@@ -41,24 +41,29 @@ const Builder = struct {
     }
 
     fn generateMapData(self: *Builder) void {
-        const exe = self.b.addExecutable(.{
-            .name = "make_site",
+        const mod = self.b.createModule(.{
             .root_source_file = self.b.path("src/make_site.zig"),
             .target = self.target,
             .optimize = self.opt,
+            .link_libc = true,
         });
-        exe.linkSystemLibrary("sqlite3");
-        exe.linkSystemLibrary("expat");
-        exe.linkLibC();
+        mod.linkSystemLibrary("sqlite3", .{});
+        mod.linkSystemLibrary("expat", .{});
+        const exe = self.b.addExecutable(.{
+            .name = "make_site",
+            .root_module = mod,
+        });
         _ = self.installAndCheck(exe);
     }
 
     fn buildApp(self: *Builder) void {
         const wasm = self.b.addExecutable(.{
             .name = "index",
-            .root_source_file = self.b.path("src/index.zig"),
-            .target = self.wasm_target,
-            .optimize = self.opt,
+            .root_module = self.b.createModule(.{
+                .root_source_file = self.b.path("src/index.zig"),
+                .target = self.wasm_target,
+                .optimize = self.opt,
+            }),
         });
         wasm.entry = .disabled;
         wasm.rdynamic = true;
@@ -69,20 +74,22 @@ const Builder = struct {
     fn buildLinterApp(self: *Builder) void {
         const exe = self.b.addExecutable(.{
             .name = "sphmap_nogui",
-            .root_source_file = self.b.path("src/native_nogui.zig"),
-            .target = self.target,
-            .optimize = self.opt,
+            .root_module = self.b.createModule(.{
+                .root_source_file = self.b.path("src/native_nogui.zig"),
+                .target = self.target,
+                .optimize = self.opt,
+            }),
         });
         _ = self.installAndCheck(exe);
     }
 
     fn buildLocalApp(self: *Builder) void {
-        const cimgui_lib = self.b.addStaticLibrary(.{
-            .name = "cimgui",
+        const cimgui_mod = self.b.createModule(.{
             .target = self.target,
             .optimize = self.opt,
+            .link_libcpp = true,
         });
-        cimgui_lib.addCSourceFiles(.{
+        cimgui_mod.addCSourceFiles(.{
             .files = &.{
                 "cimgui/cimgui.cpp",
                 "cimgui/imgui/imgui.cpp",
@@ -94,59 +101,71 @@ const Builder = struct {
                 "cimgui/imgui/backends/imgui_impl_opengl3.cpp",
             },
         });
-        cimgui_lib.addIncludePath(self.b.path("cimgui"));
-        cimgui_lib.addIncludePath(self.b.path("cimgui/generator/output"));
-        cimgui_lib.addIncludePath(self.b.path("cimgui/imgui/backends"));
-        cimgui_lib.addIncludePath(self.b.path("cimgui/imgui"));
-        cimgui_lib.root_module.addCMacro("IMGUI_IMPL_API", "extern \"C\"");
-        cimgui_lib.linkLibCpp();
+        cimgui_mod.addIncludePath(self.b.path("cimgui"));
+        cimgui_mod.addIncludePath(self.b.path("cimgui/generator/output"));
+        cimgui_mod.addIncludePath(self.b.path("cimgui/imgui/backends"));
+        cimgui_mod.addIncludePath(self.b.path("cimgui/imgui"));
+        cimgui_mod.addCMacro("IMGUI_IMPL_API", "extern \"C\"");
+        cimgui_mod.linkSystemLibrary("glfw3", .{});
+        const cimgui_lib = self.b.addLibrary(.{
+            .name = "cimgui",
+            .linkage = .static,
+            .root_module = cimgui_mod,
+        });
 
-        cimgui_lib.linkSystemLibrary("glfw3");
-
-        const glad_lib = self.b.addStaticLibrary(.{
+        const glad_mod = self.b.createModule(.{
+            .target = self.target,
+            .optimize = self.opt,
+            .link_libc = true,
+        });
+        glad_mod.addCSourceFiles(.{ .files = &.{"glad/src/glad.c"} });
+        glad_mod.addIncludePath(self.b.path("glad/include"));
+        const glad_lib = self.b.addLibrary(.{
             .name = "glad",
+            .linkage = .static,
+            .root_module = glad_mod,
+        });
+
+        const stb_mod = self.b.createModule(.{
             .target = self.target,
             .optimize = self.opt,
+            .link_libc = true,
         });
-        glad_lib.addCSourceFiles(.{ .files = &.{"glad/src/glad.c"} });
-        glad_lib.addIncludePath(self.b.path("glad/include"));
-        glad_lib.linkLibC();
-
-        const stb_lib = self.b.addStaticLibrary(.{
+        stb_mod.addCSourceFiles(.{ .files = &.{"src/stb_image.c"} });
+        stb_mod.addIncludePath(self.b.path("stb_image"));
+        const stb_lib = self.b.addLibrary(.{
             .name = "stb_image",
-            .target = self.target,
-            .optimize = self.opt,
+            .linkage = .static,
+            .root_module = stb_mod,
         });
-        stb_lib.addCSourceFiles(.{ .files = &.{"src/stb_image.c"} });
-        stb_lib.addIncludePath(self.b.path("stb_image"));
-        stb_lib.linkLibC();
 
-        const exe = self.b.addExecutable(.{
-            .name = "sphmap",
+        const exe_mod = self.b.createModule(.{
             .root_source_file = self.b.path("src/native_glfw.zig"),
             .target = self.target,
             .optimize = self.opt,
+            .link_libc = true,
+            .link_libcpp = true,
         });
-        exe.want_lto = false;
+        exe_mod.addIncludePath(self.b.path("cimgui"));
+        exe_mod.addIncludePath(self.b.path("cimgui/generator/output"));
+        exe_mod.addIncludePath(self.b.path("cimgui/imgui/backends"));
+        exe_mod.addIncludePath(self.b.path("cimgui/imgui"));
+        exe_mod.addIncludePath(self.b.path("stb_image"));
+        exe_mod.addIncludePath(self.b.path("glad/include"));
+        exe_mod.addCMacro("IMGUI_IMPL_API", "extern \"C\"");
+        exe_mod.linkLibrary(cimgui_lib);
+        exe_mod.linkLibrary(glad_lib);
+        exe_mod.linkLibrary(stb_lib);
+        exe_mod.linkSystemLibrary("glfw3", .{});
 
-        exe.addIncludePath(self.b.path("cimgui"));
-        exe.addIncludePath(self.b.path("cimgui/generator/output"));
-        exe.addIncludePath(self.b.path("cimgui/imgui/backends"));
-        exe.addIncludePath(self.b.path("cimgui/imgui"));
-        exe.addIncludePath(self.b.path("stb_image"));
-        exe.addIncludePath(self.b.path("glad/include"));
-        exe.root_module.addCMacro("IMGUI_IMPL_API", "extern \"C\"");
-
-        exe.linkLibrary(cimgui_lib);
-        exe.linkLibrary(glad_lib);
-        exe.linkLibrary(stb_lib);
-
-        exe.linkSystemLibrary("glfw3");
-        exe.linkLibC();
-        exe.linkLibCpp();
+        const exe = self.b.addExecutable(.{
+            .name = "sphmap",
+            .root_module = exe_mod,
+        });
+        exe.lto = .none;
 
         if (self.lto) |val| {
-            exe.want_lto = val;
+            exe.lto = if (val) .full else .none;
         }
 
         _ = self.installAndCheck(exe);
@@ -155,9 +174,11 @@ const Builder = struct {
     fn buildPathPlannerBenchmark(self: *Builder) void {
         const exe = self.b.addExecutable(.{
             .name = "pp_benchmark",
-            .root_source_file = self.b.path("src/pp_benchmark.zig"),
-            .target = self.target,
-            .optimize = self.opt,
+            .root_module = self.b.createModule(.{
+                .root_source_file = self.b.path("src/pp_benchmark.zig"),
+                .target = self.target,
+                .optimize = self.opt,
+            }),
         });
         const artifact = self.installAndCheck(exe);
         self.pp_step.dependOn(&artifact.step);

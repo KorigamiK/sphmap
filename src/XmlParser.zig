@@ -1,5 +1,5 @@
 const std = @import("std");
-const c = @import("c.zig");
+const c = @import("c.zig").c;
 const Allocator = std.mem.Allocator;
 
 const Inner = struct {
@@ -99,7 +99,7 @@ fn feedPriv(self: *XmlParser, data: []const u8, finished: bool) !void {
     }
 }
 
-fn startElement(ctx: ?*anyopaque, name_c: [*c]const c.XML_Char, attrs: [*c][*c]const c.XML_Char) callconv(.C) void {
+fn startElement(ctx: ?*anyopaque, name_c: [*c]const c.XML_Char, attrs: [*c][*c]const c.XML_Char) callconv(.c) void {
     const inner: *Inner = @ptrCast(@alignCast(ctx));
     const name = std.mem.span(name_c);
     var it = XmlAttrIter{
@@ -112,7 +112,7 @@ fn startElement(ctx: ?*anyopaque, name_c: [*c]const c.XML_Char, attrs: [*c][*c]c
     };
 }
 
-fn endElement(ctx: ?*anyopaque, name_c: [*c]const c.XML_Char) callconv(.C) void {
+fn endElement(ctx: ?*anyopaque, name_c: [*c]const c.XML_Char) callconv(.c) void {
     const inner: *Inner = @ptrCast(@alignCast(ctx));
     const name = std.mem.span(name_c);
 

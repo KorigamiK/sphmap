@@ -166,26 +166,27 @@ pub export fn glTexImage2D(target: i32, level: i32, internalformat: i32, typ: i3
     _ = height;
 }
 
-fn readFileData(alloc: Allocator, p: []const u8) ![]u8 {
-    const cwd = std.fs.cwd();
-    var f = try cwd.openFile(p, .{});
-    defer f.close();
-    return try f.readToEndAlloc(alloc, 1 << 30);
+fn readFileData(io: std.Io, alloc: Allocator, p: []const u8) ![]u8 {
+    return std.Io.Dir.cwd().readFileAlloc(io, p, alloc, .unlimited);
 }
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    var gpa = std.heap.DebugAllocator(.{}).init;
     defer _ = gpa.deinit();
 
     const alloc = gpa.allocator();
 
-    const args = try std.process.argsAlloc(alloc);
-    defer std.process.argsFree(alloc, args);
+    var it = try std.process.Args.Iterator.initAllocator(init.minimal.args, alloc);
+    defer it.deinit();
+    _ = it.next(); // program name
+    const map_data_path = it.next() orelse return error.MissingMapDataArg;
+    const map_metadata_path = it.next() orelse return error.MissingMapMetadataArg;
 
-    const map_data = try readFileData(alloc, args[1]);
+    const map_data = try readFileData(io, alloc, map_data_path);
     defer alloc.free(map_data);
 
-    const map_metadata = try readFileData(alloc, args[2]);
+    const map_metadata = try readFileData(io, alloc, map_metadata_path);
     defer alloc.free(map_metadata);
 
     const parsed = try std.json.parseFromSlice(Metadata, alloc, map_metadata, .{});

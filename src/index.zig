@@ -53,9 +53,9 @@ pub export fn pushImageTileData(len: usize) void {
 
 const GlobalState = struct {
     app: *App = undefined,
-    map_data: std.ArrayList(u8) = std.ArrayList(u8).init(std.heap.wasm_allocator),
-    metadata_buf: std.ArrayList(u8) = std.ArrayList(u8).init(std.heap.wasm_allocator),
-    image_tile_metadata_buf: std.ArrayList(u8) = std.ArrayList(u8).init(std.heap.wasm_allocator),
+    map_data: std.array_list.Managed(u8) = std.array_list.Managed(u8).init(std.heap.wasm_allocator),
+    metadata_buf: std.array_list.Managed(u8) = std.array_list.Managed(u8).init(std.heap.wasm_allocator),
+    image_tile_metadata_buf: std.array_list.Managed(u8) = std.array_list.Managed(u8).init(std.heap.wasm_allocator),
     metadata: Metadata = .{},
     image_tile_metadata: ImageTileData = &.{},
 };

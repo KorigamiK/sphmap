@@ -13,7 +13,7 @@ pub const CostAttributes = struct {
 
 pub const CostTracker = struct {
     alloc: Allocator,
-    attributes: std.ArrayListUnmanaged(CostAttributes) = .{},
+    attributes: std.ArrayListUnmanaged(CostAttributes) = .empty,
     node_costs: map_data.NodePairCostMultiplierMap,
     metadata: *const Metadata,
     ways: *const map_data.WayLookup,
@@ -96,7 +96,7 @@ const RenderingAttributes = struct {
 };
 
 const RenderingTracker = struct {
-    attributes: std.ArrayList(RenderingAttributes),
+    attributes: std.array_list.Managed(RenderingAttributes),
     metadata: *const Metadata,
     ways: *const map_data.WayLookup,
 
@@ -106,7 +106,7 @@ const RenderingTracker = struct {
         ways: *const map_data.WayLookup,
     ) RenderingTracker {
         return .{
-            .attributes = std.ArrayList(RenderingAttributes).init(alloc),
+            .attributes = std.array_list.Managed(RenderingAttributes).init(alloc),
             .metadata = metadata,
             .ways = ways,
         };
@@ -117,7 +117,7 @@ const RenderingTracker = struct {
     }
 
     pub fn push(self: *RenderingTracker, k: map_data.StringTableId, v: map_data.StringTableId) !void {
-        var point_ids = std.ArrayList(u32).init(self.attributes.allocator);
+        var point_ids = std.array_list.Managed(u32).init(self.attributes.allocator);
         defer point_ids.deinit();
 
         var it = map_data.WaysForTagPair.init(self.metadata, self.ways, k, v);
