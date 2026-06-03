@@ -179,7 +179,7 @@ const Args = struct {
         };
     }
 
-    fn unwrapArg(arg: anytype, opt: Option, process_name: []const u8) @typeInfo(@TypeOf(arg)).Optional.child {
+    fn unwrapArg(arg: anytype, opt: Option, process_name: []const u8) @typeInfo(@TypeOf(arg)).optional.child {
         return arg orelse {
             std.debug.print("{s} not provided\n", .{@tagName(opt)});
             help(process_name);

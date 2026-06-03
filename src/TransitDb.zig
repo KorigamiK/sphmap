@@ -19,7 +19,7 @@ const gen_db_script = @embedFile("TransitDb/create_sqlite_db.sql");
 pub fn makeDb(alloc: Allocator, db_path: []const u8) !*c.sqlite3 {
     var seed: u64 = undefined;
     try std.posix.getrandom(std.mem.asBytes(&seed));
-    var rng = std.rand.DefaultPrng.init(seed);
+    var rng = std.Random.DefaultPrng.init(seed);
 
     var tmp_path_og: [16]u8 = undefined;
     rng.fill(&tmp_path_og);
