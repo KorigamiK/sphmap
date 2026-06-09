@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const App = @import("App.zig");
 const Metadata = @import("Metadata.zig");
 const image_tile_data = @import("image_tile_data.zig");
@@ -43,16 +44,30 @@ fn checkCompileStatus(shader: c.GLuint, name: []const u8) void {
     }
 }
 
+fn shaderSource(shader: c.GLuint, src: []const u8) void {
+    const es_version = "#version 300 es\n";
+    if (builtin.os.tag == .macos and std.mem.startsWith(u8, src, es_version)) {
+        // Apple's GL driver rejects GLSL ES sources; 330 is the desktop equivalent
+        const desktop_version = "#version 330\n";
+        const rest = src[es_version.len..];
+        const strings = [2][*c]const u8{ desktop_version.ptr, rest.ptr };
+        const lengths = [2]c.GLint{ @intCast(desktop_version.len), @intCast(rest.len) };
+        c.glShaderSource(shader, 2, &strings, &lengths);
+        return;
+    }
+    const strings = [1][*c]const u8{src.ptr};
+    const lengths = [1]c.GLint{@intCast(src.len)};
+    c.glShaderSource(shader, 1, &strings, &lengths);
+}
+
 pub export fn compileLinkProgram(vs: [*]const u8, vs_len: usize, fs: [*]const u8, fs_len: usize) i32 {
     const vertex_shader = c.glCreateShader(c.GL_VERTEX_SHADER);
-    const vs_len_i: i32 = @intCast(vs_len);
-    c.glShaderSource(vertex_shader, 1, &vs, &vs_len_i);
+    shaderSource(vertex_shader, vs[0..vs_len]);
     c.glCompileShader(vertex_shader);
     checkCompileStatus(vertex_shader, "vertex shader");
 
     const fragment_shader = c.glCreateShader(c.GL_FRAGMENT_SHADER);
-    const fs_len_i: i32 = @intCast(fs_len);
-    c.glShaderSource(fragment_shader, 1, &fs, &fs_len_i);
+    shaderSource(fragment_shader, fs[0..fs_len]);
     c.glCompileShader(fragment_shader);
     checkCompileStatus(fragment_shader, "fragment shader");
 
@@ -318,6 +333,11 @@ const GlfwWrapper = struct {
 
         c.glfwWindowHint(c.GLFW_CONTEXT_VERSION_MAJOR, 3);
         c.glfwWindowHint(c.GLFW_CONTEXT_VERSION_MINOR, 3);
+        if (builtin.os.tag == .macos) {
+            // macOS only provides 3.2+ contexts as forward-compatible core profile
+            c.glfwWindowHint(c.GLFW_OPENGL_PROFILE, c.GLFW_OPENGL_CORE_PROFILE);
+            c.glfwWindowHint(c.GLFW_OPENGL_FORWARD_COMPAT, c.GLFW_TRUE);
+        }
 
         const window = c.glfwCreateWindow(640, 480, "Simple example", null, null) orelse return error.NoWindow;
         errdefer c.glfwDestroyWindow(window);
@@ -405,6 +425,8 @@ const GlfwWrapper = struct {
 };
 
 fn enableGlDebug() void {
+    // glDebugMessageCallback requires GL 4.3; macOS tops out at 4.1
+    if (c.glad_glDebugMessageCallback == null) return;
     c.glDebugMessageCallback(glDebugCallback, null);
     c.glEnable(c.GL_DEBUG_OUTPUT_SYNCHRONOUS);
 }
@@ -468,7 +490,8 @@ const Ui = struct {
         }
         errdefer c.ImGui_ImplGlfw_Shutdown();
 
-        if (!c.ImGui_ImplOpenGL3_Init("#version 130")) {
+        const glsl_version = if (builtin.os.tag == .macos) "#version 150" else "#version 130";
+        if (!c.ImGui_ImplOpenGL3_Init(glsl_version)) {
             return error.InitImGuiOgl;
         }
         errdefer c.ImGui_ImplOpenGL3_Shutdown();
