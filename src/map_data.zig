@@ -860,18 +860,12 @@ pub fn MapBuckets(comptime T: type) type {
         height: f32,
 
         fn latLongToBucket(lat: f32, lon: f32, height: f32, width: f32) BucketId {
-            const row_f = lat / height * y_buckets;
-            const col_f = lon / width * x_buckets;
-            var row: usize = @intFromFloat(row_f);
-            var col: usize = @intFromFloat(col_f);
-
-            if (row >= x_buckets) {
-                row = x_buckets - 1;
-            }
-
-            if (col >= y_buckets) {
-                col = y_buckets - 1;
-            }
+            // Positions outside the map (e.g. cursor off-window) go out of
+            // range; clamp before @intFromFloat which panics on negatives
+            const row_f = std.math.clamp(lat / height * y_buckets, 0, y_buckets - 1);
+            const col_f = std.math.clamp(lon / width * x_buckets, 0, x_buckets - 1);
+            const row: usize = @intFromFloat(row_f);
+            const col: usize = @intFromFloat(col_f);
             return .{ .value = row * x_buckets + col };
         }
 
